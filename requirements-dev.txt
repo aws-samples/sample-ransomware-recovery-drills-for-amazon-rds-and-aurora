@@ -1,0 +1,3 @@
+-r requirements.txt
+-r lambda_sql_runner/requirements.txt
+pytest==9.2.0

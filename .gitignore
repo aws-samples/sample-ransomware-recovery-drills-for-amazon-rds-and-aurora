@@ -1,0 +1,10 @@
+# Drill timelines can contain account IDs, ARNs and endpoints; never commit them
+results/
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# macOS
+.DS_Store

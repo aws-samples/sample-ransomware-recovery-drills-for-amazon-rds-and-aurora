@@ -1,0 +1,208 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Ransomware recovery drills for Amazon RDS and Aurora (sample, non-production).
+  Private-only network for the drill databases, a security group pair for the in-VPC SQL runner
+  Lambda function, a Secrets Manager interface endpoint, and the runner's IAM role.
+
+Parameters:
+  VpcCidr:
+    Type: String
+    Default: 10.98.0.0/16
+    AllowedPattern: '^(\d{1,3}\.){3}\d{1,3}/16$'
+    Description: /16 CIDR for the drill VPC. Two /24 private subnets are carved from it.
+  RunnerPermissionsBoundaryArn:
+    Type: String
+    Default: ""
+    AllowedPattern: '^(arn:aws[a-z-]*:iam::\d{12}:policy/[A-Za-z0-9+=,.@_/-]+)?$'
+    Description: >-
+      Optional. ARN of the permissions boundary from infra/operator-prerequisites.yaml. Required when
+      the stack is deployed with that template's CloudFormation service role.
+
+Conditions:
+  HasRunnerBoundary: !Not [!Equals [!Ref RunnerPermissionsBoundaryArn, ""]]
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV2_AWS_11
+            comment: Short-lived drill VPC with no internet path; flow logs are left to the operator.
+      cfn_nag:
+        rules_to_suppress:
+          - id: W60
+            reason: Short-lived drill VPC with no internet path; flow logs are left to the operator.
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - { Key: Name, Value: !Sub "${AWS::StackName}-vpc" }
+        - { Key: purpose, Value: ransomware-recovery-drill }
+
+  # No internet gateway and no NAT gateway: every subnet is private.
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Select [0, !Cidr [!Ref VpcCidr, 2, 8]]
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: !Sub "${AWS::StackName}-private-a" }
+        - { Key: purpose, Value: ransomware-recovery-drill }
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Select [1, !Cidr [!Ref VpcCidr, 2, 8]]
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: !Sub "${AWS::StackName}-private-b" }
+        - { Key: purpose, Value: ransomware-recovery-drill }
+
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private subnets for ransomware recovery drill databases
+      SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+      Tags:
+        - { Key: purpose, Value: ransomware-recovery-drill }
+
+  RunnerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SQL runner Lambda function (outbound to the databases and Secrets Manager only)
+      VpcId: !Ref Vpc
+      Tags:
+        - { Key: purpose, Value: ransomware-recovery-drill }
+
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Drill databases (MySQL protocol from the SQL runner only)
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - Description: No outbound traffic from the databases
+          IpProtocol: "-1"
+          CidrIp: 127.0.0.1/32
+      Tags:
+        - { Key: purpose, Value: ransomware-recovery-drill }
+
+  EndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Secrets Manager interface endpoint (HTTPS from the SQL runner only)
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - Description: No outbound traffic from the endpoint
+          IpProtocol: "-1"
+          CidrIp: 127.0.0.1/32
+      Tags:
+        - { Key: purpose, Value: ransomware-recovery-drill }
+
+  DbIngressFromRunner:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref DbSecurityGroup
+      Description: MySQL protocol from the SQL runner
+      IpProtocol: tcp
+      FromPort: 3306
+      ToPort: 3306
+      SourceSecurityGroupId: !Ref RunnerSecurityGroup
+
+  EndpointIngressFromRunner:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref EndpointSecurityGroup
+      Description: HTTPS from the SQL runner
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      SourceSecurityGroupId: !Ref RunnerSecurityGroup
+
+  RunnerEgressToDb:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref RunnerSecurityGroup
+      Description: MySQL protocol to the drill databases
+      IpProtocol: tcp
+      FromPort: 3306
+      ToPort: 3306
+      DestinationSecurityGroupId: !Ref DbSecurityGroup
+
+  RunnerEgressToEndpoint:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref RunnerSecurityGroup
+      Description: HTTPS to the Secrets Manager interface endpoint
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationSecurityGroupId: !Ref EndpointSecurityGroup
+
+  SecretsManagerEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.secretsmanager"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+      Tags:
+        - { Key: purpose, Value: ransomware-recovery-drill }
+
+  RunnerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Execution role for the ransomware drill SQL runner Lambda function
+      PermissionsBoundary: !If [HasRunnerBoundary, !Ref RunnerPermissionsBoundaryArn, !Ref AWS::NoValue]
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      # AWS managed policy for functions in a VPC: CloudWatch Logs plus the network interface actions
+      # Lambda needs to attach to the private subnets.
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+        - !Ref RunnerReadDrillSecretsPolicy
+      Tags:
+        - { Key: purpose, Value: ransomware-recovery-drill }
+
+  RunnerReadDrillSecretsPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Lets the SQL runner read only the drill's own secrets
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ReadDrillSecretsOnly
+            Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:ransomware-drill/*"
+
+Outputs:
+  VpcId:
+    Value: !Ref Vpc
+  SubnetIds:
+    Value: !Join [",", [!Ref PrivateSubnetA, !Ref PrivateSubnetB]]
+  DbSubnetGroupName:
+    Value: !Ref DbSubnetGroup
+  DbSecurityGroupId:
+    Value: !Ref DbSecurityGroup
+  RunnerSecurityGroupId:
+    Value: !Ref RunnerSecurityGroup
+  RunnerRoleArn:
+    Value: !GetAtt RunnerRole.Arn
+  RunnerFunctionName:
+    Value: !Sub "${AWS::StackName}-sql-runner"

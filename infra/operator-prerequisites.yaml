@@ -1,0 +1,192 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Ransomware recovery drills for Amazon RDS and Aurora (sample, non-production).
+  One-time prerequisites that an administrator deploys so that drill operators need no IAM write
+  permissions: a CloudFormation service role that deploys infra/network.yaml, and a permissions
+  boundary that caps every role that service role can create.
+
+Resources:
+  # Every role that DeployRole creates must carry this boundary, so a role created through the drill
+  # stack can never do more than the SQL runner needs. The name deliberately does not start with
+  # "ransomware-drill-", so DeployRole cannot change it.
+  RunnerPermissionsBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W13
+            reason: Lambda network interface actions (CreateNetworkInterface, DescribeNetworkInterfaces, DescribeSubnets and the related ones) need Resource "*", the same as the AWS managed AWSLambdaVPCAccessExecutionRole policy; limited to the stack's Region.
+          - id: W28
+            reason: Fixed name on purpose. The operator policy refers to it by name, and it must not match ransomware-drill-*, so the CloudFormation service role cannot change it.
+    Properties:
+      ManagedPolicyName: RansomwareDrillRunnerBoundary
+      Description: Maximum permissions of any role created by the ransomware drill stack
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: RunnerLogs
+            Effect: Allow
+            Action:
+              - logs:CreateLogGroup
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+            Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/ransomware-drill-*"
+          - Sid: RunnerNetworkInterfaces
+            Effect: Allow
+            Action:
+              - ec2:CreateNetworkInterface
+              - ec2:DescribeNetworkInterfaces
+              - ec2:DescribeSubnets
+              - ec2:DeleteNetworkInterface
+              - ec2:AssignPrivateIpAddresses
+              - ec2:UnassignPrivateIpAddresses
+            Resource: "*"
+            Condition:
+              StringEquals: { "aws:RequestedRegion": !Ref AWS::Region }
+          - Sid: RunnerReadDrillSecrets
+            Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:ransomware-drill/*"
+
+  DeployRolePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W13
+            reason: ec2:Describe* and rds:DescribeDBSubnetGroups need Resource "*". The EC2 create actions are limited to the stack's Region; every delete, modify, authorize and revoke action also requires the purpose=ransomware-recovery-drill tag.
+          - id: W28
+            reason: Fixed name on purpose. The operator policy refers to it by name, and it must not match ransomware-drill-*, so the CloudFormation service role cannot change it.
+    Properties:
+      ManagedPolicyName: RansomwareDrillCfnDeployPolicy
+      Description: What CloudFormation needs to create, update and delete the drill network stack
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CreateNetwork
+            Effect: Allow
+            Action:
+              - ec2:CreateVpc
+              - ec2:CreateSubnet
+              - ec2:CreateSecurityGroup
+              - ec2:CreateVpcEndpoint
+              - ec2:CreateTags
+            Resource: "*"
+            Condition:
+              StringEquals: { "aws:RequestedRegion": !Ref AWS::Region }
+          - Sid: ChangeOnlyDrillNetwork
+            Effect: Allow
+            Action:
+              - ec2:DeleteVpc
+              - ec2:ModifyVpcAttribute
+              - ec2:DeleteSubnet
+              - ec2:ModifySubnetAttribute
+              - ec2:DeleteSecurityGroup
+              - ec2:AuthorizeSecurityGroupIngress
+              - ec2:AuthorizeSecurityGroupEgress
+              - ec2:RevokeSecurityGroupIngress
+              - ec2:RevokeSecurityGroupEgress
+              - ec2:DeleteVpcEndpoints
+              - ec2:ModifyVpcEndpoint
+              - ec2:DeleteTags
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "aws:RequestedRegion": !Ref AWS::Region
+                "aws:ResourceTag/purpose": ransomware-recovery-drill
+          - Sid: DescribeNetwork
+            Effect: Allow
+            Action: ec2:Describe*
+            Resource: "*"
+          - Sid: DbSubnetGroup
+            Effect: Allow
+            Action:
+              - rds:CreateDBSubnetGroup
+              - rds:ModifyDBSubnetGroup
+              - rds:DeleteDBSubnetGroup
+              - rds:AddTagsToResource
+              - rds:RemoveTagsFromResource
+              - rds:ListTagsForResource
+            Resource: !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:subgrp:ransomware-drill-*"
+          - Sid: DescribeDbSubnetGroups
+            Effect: Allow
+            Action: rds:DescribeDBSubnetGroups
+            Resource: "*"
+          # Role changes are allowed only while the role carries the boundary above.
+          - Sid: RolesOnlyWithBoundary
+            Effect: Allow
+            Action:
+              - iam:CreateRole
+              - iam:AttachRolePolicy
+              - iam:DetachRolePolicy
+              - iam:PutRolePolicy
+              - iam:DeleteRolePolicy
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/ransomware-drill-*"
+            Condition:
+              StringEquals:
+                "iam:PermissionsBoundary": !Ref RunnerPermissionsBoundary
+          - Sid: ReadAndDeleteDrillRoles
+            Effect: Allow
+            Action:
+              - iam:GetRole
+              - iam:DeleteRole
+              - iam:TagRole
+              - iam:UntagRole
+              - iam:GetRolePolicy
+              - iam:ListRolePolicies
+              - iam:ListAttachedRolePolicies
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/ransomware-drill-*"
+          - Sid: DrillManagedPolicies
+            Effect: Allow
+            Action:
+              - iam:CreatePolicy
+              - iam:DeletePolicy
+              - iam:GetPolicy
+              - iam:GetPolicyVersion
+              - iam:ListPolicyVersions
+              - iam:CreatePolicyVersion
+              - iam:DeletePolicyVersion
+              - iam:TagPolicy
+              - iam:UntagPolicy
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/ransomware-drill-*"
+          - Sid: NeverRemoveTheBoundary
+            Effect: Deny
+            Action:
+              - iam:DeleteRolePermissionsBoundary
+              - iam:PutRolePermissionsBoundary
+            Resource: "*"
+
+  # Operators pass this role to CloudFormation; they hold none of its permissions themselves. The
+  # name deliberately does not start with "ransomware-drill-", so the role cannot change itself.
+  DeployRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W28
+            reason: Fixed name on purpose. The operator policy refers to it by name, and it must not match ransomware-drill-*, so the CloudFormation service role cannot change it.
+    Properties:
+      RoleName: RansomwareDrillCfnRole
+      Description: CloudFormation service role for the ransomware drill network stack
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudformation.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      ManagedPolicyArns:
+        - !Ref DeployRolePolicy
+      Tags:
+        - { Key: purpose, Value: ransomware-recovery-drill }
+
+Outputs:
+  CfnRoleArn:
+    Description: Pass to 01_deploy.py --cfn-role-arn
+    Value: !GetAtt DeployRole.Arn
+  RunnerPermissionsBoundaryArn:
+    Description: Pass to 01_deploy.py --runner-permissions-boundary-arn
+    Value: !Ref RunnerPermissionsBoundary

@@ -1,0 +1,214 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "Identity",
+      "Effect": "Allow",
+      "Action": "sts:GetCallerIdentity",
+      "Resource": "*"
+    },
+    {
+      "Sid": "StackWithServiceRoleOnly",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:CreateStack",
+        "cloudformation:UpdateStack"
+      ],
+      "Resource": "arn:aws:cloudformation:us-east-1:123456789012:stack/ransomware-drill/*",
+      "Condition": {
+        "StringEquals": {
+          "cloudformation:RoleArn": "arn:aws:iam::123456789012:role/RansomwareDrillCfnRole"
+        }
+      }
+    },
+    {
+      "Sid": "StackReadAndDelete",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:DescribeStacks",
+        "cloudformation:DeleteStack"
+      ],
+      "Resource": "arn:aws:cloudformation:us-east-1:123456789012:stack/ransomware-drill/*"
+    },
+    {
+      "Sid": "PassServiceRoleToCloudFormation",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::123456789012:role/RansomwareDrillCfnRole",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "cloudformation.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "PassRunnerRoleToLambda",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::123456789012:role/ransomware-drill-*",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "lambda.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "DescribeNetwork",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeVpcs"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "us-east-1"
+        }
+      }
+    },
+    {
+      "Sid": "DeleteDetachedRunnerInterfaces",
+      "Effect": "Allow",
+      "Action": "ec2:DeleteNetworkInterface",
+      "Resource": "arn:aws:ec2:us-east-1:123456789012:network-interface/*"
+    },
+    {
+      "Sid": "DescribeDatabases",
+      "Effect": "Allow",
+      "Action": [
+        "rds:DescribeDBInstances",
+        "rds:DescribeDBClusters",
+        "rds:DescribeDBSnapshots",
+        "rds:DescribeDBClusterSnapshots",
+        "rds:DescribeDBClusterBacktracks",
+        "rds:DescribeEvents"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "us-east-1"
+        }
+      }
+    },
+    {
+      "Sid": "ChangeOnlyDrillDatabases",
+      "Effect": "Allow",
+      "Action": [
+        "rds:CreateDBCluster",
+        "rds:CreateDBInstance",
+        "rds:CreateDBInstanceReadReplica",
+        "rds:CreateDBSnapshot",
+        "rds:RestoreDBClusterToPointInTime",
+        "rds:RestoreDBInstanceToPointInTime",
+        "rds:PromoteReadReplica",
+        "rds:BacktrackDBCluster",
+        "rds:EnableHttpEndpoint",
+        "rds:DeleteDBCluster",
+        "rds:DeleteDBInstance",
+        "rds:DeleteDBSnapshot",
+        "rds:DeleteDBClusterSnapshot",
+        "rds:AddTagsToResource"
+      ],
+      "Resource": [
+        "arn:aws:rds:us-east-1:123456789012:db:ransomware-drill-*",
+        "arn:aws:rds:us-east-1:123456789012:cluster:ransomware-drill-*",
+        "arn:aws:rds:us-east-1:123456789012:snapshot:ransomware-drill-*",
+        "arn:aws:rds:us-east-1:123456789012:cluster-snapshot:ransomware-drill-*"
+      ]
+    },
+    {
+      "Sid": "UseDrillSubnetGroupAndDefaultGroups",
+      "Effect": "Allow",
+      "Action": [
+        "rds:CreateDBCluster",
+        "rds:CreateDBInstance",
+        "rds:CreateDBInstanceReadReplica",
+        "rds:RestoreDBClusterToPointInTime",
+        "rds:RestoreDBInstanceToPointInTime"
+      ],
+      "Resource": [
+        "arn:aws:rds:us-east-1:123456789012:subgrp:ransomware-drill-*",
+        "arn:aws:rds:us-east-1:123456789012:pg:default.*",
+        "arn:aws:rds:us-east-1:123456789012:cluster-pg:default.*",
+        "arn:aws:rds:us-east-1:123456789012:og:default:*"
+      ]
+    },
+    {
+      "Sid": "DataApi",
+      "Effect": "Allow",
+      "Action": "rds-data:ExecuteStatement",
+      "Resource": "arn:aws:rds:us-east-1:123456789012:cluster:ransomware-drill-*"
+    },
+    {
+      "Sid": "MariaDbDrillSecret",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:CreateSecret",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DeleteSecret",
+        "secretsmanager:RestoreSecret",
+        "secretsmanager:TagResource"
+      ],
+      "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:ransomware-drill/*"
+    },
+    {
+      "Sid": "CreateAuroraManagedSecretForDrillCluster",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:CreateSecret",
+        "secretsmanager:TagResource"
+      ],
+      "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:rds!cluster-*",
+      "Condition": {
+        "StringLike": {
+          "aws:RequestTag/aws:rds:primaryDBClusterArn": "arn:aws:rds:us-east-1:123456789012:cluster:ransomware-drill-*"
+        }
+      }
+    },
+    {
+      "Sid": "ReadAuroraManagedSecretOfDrillCluster",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:rds!cluster-*",
+      "Condition": {
+        "StringLike": {
+          "aws:ResourceTag/aws:rds:primaryDBClusterArn": "arn:aws:rds:us-east-1:123456789012:cluster:ransomware-drill-*"
+        }
+      }
+    },
+    {
+      "Sid": "RandomPassword",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetRandomPassword",
+      "Resource": "*"
+    },
+    {
+      "Sid": "ManagedSecretKey",
+      "Effect": "Allow",
+      "Action": "kms:DescribeKey",
+      "Resource": "arn:aws:kms:us-east-1:123456789012:key/*"
+    },
+    {
+      "Sid": "Runner",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateFunction",
+        "lambda:UpdateFunctionCode",
+        "lambda:UpdateFunctionConfiguration",
+        "lambda:GetFunction",
+        "lambda:InvokeFunction",
+        "lambda:DeleteFunction",
+        "lambda:TagResource"
+      ],
+      "Resource": "arn:aws:lambda:us-east-1:123456789012:function:ransomware-drill-*"
+    },
+    {
+      "Sid": "RunnerLogs",
+      "Effect": "Allow",
+      "Action": "logs:DeleteLogGroup",
+      "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/aws/lambda/ransomware-drill-*"
+    }
+  ]
+}
